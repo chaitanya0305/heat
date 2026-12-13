@@ -47,6 +47,33 @@ __all__ = [
 ]
 
 
+def _local_split_offset(x: DNDarray) -> Optional[int]:
+    """
+    Global index of the first element of the local chunk of ``x`` along ``x.split``, or ``None`` if
+    ``x`` is not distributed. Uses the actual distribution, so it is also correct for unbalanced
+    arrays. Must be called on all processes.
+    """
+    if not x.is_distributed():
+        return None
+    _, displs = x.counts_displs()
+    return displs[x.comm.rank]
+
+
+def _local_to_global_flat_index(
+    indices: torch.Tensor, local_shape: torch.Size, x: DNDarray, offset: int
+) -> torch.Tensor:
+    """
+    Convert flat indices into the local chunk (of shape ``local_shape``) to flat indices into the
+    global array ``x``, by shifting the split coordinate by ``offset``.
+    """
+    coords = list(torch.unravel_index(indices, tuple(local_shape)))
+    coords[x.split] = coords[x.split] + offset
+    global_indices = torch.zeros_like(indices)
+    for coord, size in zip(coords, x.gshape):
+        global_indices = global_indices * size + coord
+    return global_indices
+
+
 def argmax(
     x: DNDarray, axis: Optional[int] = None, out: Optional[DNDarray] = None, **kwargs: object
 ) -> DNDarray:
@@ -82,24 +109,20 @@ def argmax(
 
     def local_argmax(*args, **kwargs):
         axis = kwargs.get("dim", -1)
-        shape = x.shape
 
         # case where the argmax axis is set to None
         # argmax will be the flattened index, computed standalone and the actual maximum value obtain separately
         if len(args) <= 1 and axis < 0:
             indices = torch.argmax(*args, **kwargs).reshape(1)
             maxima = args[0].flatten()[indices]
-            # artificially flatten the input tensor shape to correct the offset computation
-            axis = 0
-            shape = [np.prod(shape)]
+            if offset is not None:
+                indices = _local_to_global_flat_index(indices, args[0].shape, x, offset)
         # usual case where indices and maximum values are both returned. Axis is not equal to None
         else:
             maxima, indices = torch.max(*args, **kwargs)
-
-        # add offset of data chunks if reduction is computed across split axis
-        if axis == x.split:
-            offset, _, _ = x.comm.chunk(shape, x.split)
-            indices += torch.tensor(offset, dtype=indices.dtype)
+            # add offset of data chunks if reduction is computed across split axis
+            if offset is not None and axis == x.split:
+                indices += offset
 
         if maxima.is_mps:
             # MPS framework doesn't support float64
@@ -112,6 +135,12 @@ def argmax(
     # axis sanitation
     if axis is not None and not isinstance(axis, int):
         raise TypeError(f"axis must be None or int, was {type(axis)}")
+
+    # offset of the local chunk along the split axis, taken from the actual distribution
+    # (``x`` may be unbalanced, e.g. after slicing)
+    offset = None
+    if axis is None or stride_tricks.sanitize_axis(x.gshape, axis) == x.split:
+        offset = _local_split_offset(x)
 
     # perform the global reduction
     smallest_value = -sanitation.sanitize_infinity(x)
@@ -161,25 +190,20 @@ def argmin(
 
     def local_argmin(*args, **kwargs):
         axis = kwargs.get("dim", -1)
-        shape = x.shape
 
         # case where the argmin axis is set to None
         # argmin will be the flattened index, computed standalone and the actual minimum value obtain separately
         if len(args) <= 1 and axis < 0:
             indices = torch.argmin(*args, **kwargs).reshape(1)
             minima = args[0].flatten()[indices]
-
-            # artificially flatten the input tensor shape to correct the offset computation
-            axis = 0
-            shape = [np.prod(shape)]
+            if offset is not None:
+                indices = _local_to_global_flat_index(indices, args[0].shape, x, offset)
         # usual case where indices and minimum values are both returned. Axis is not equal to None
         else:
             minima, indices = torch.min(*args, **kwargs)
-
-        # add offset of data chunks if reduction is computed across split axis
-        if axis == x.split:
-            offset, _, _ = x.comm.chunk(shape, x.split)
-            indices += torch.tensor(offset, dtype=indices.dtype)
+            # add offset of data chunks if reduction is computed across split axis
+            if offset is not None and axis == x.split:
+                indices += offset
 
         if minima.is_mps:
             # MPS framework doesn't support float64
@@ -192,6 +216,12 @@ def argmin(
     # axis sanitation
     if axis is not None and not isinstance(axis, int):
         raise TypeError(f"axis must be None or int, was {type(axis)}")
+
+    # offset of the local chunk along the split axis, taken from the actual distribution
+    # (``x`` may be unbalanced, e.g. after slicing)
+    offset = None
+    if axis is None or stride_tricks.sanitize_axis(x.gshape, axis) == x.split:
+        offset = _local_split_offset(x)
 
     # perform the global reduction
     largest_value = sanitation.sanitize_infinity(x)

@@ -196,6 +196,35 @@ class TestStatistics(TestCase):
         with self.assertRaises(ValueError):
             ht.argmin(data, axis=-4)
 
+    def test_argmax_argmin_split_offsets(self):
+        # global indices must not depend on the split axis or on the distribution of the data
+        size = self.comm.size
+        shape = (size + 2, 2 * size + 1, 3)
+        rng = np.random.default_rng(1234)
+        # distinct values, so the extreme values are unique
+        np_data = rng.permutation(np.prod(shape)).reshape(shape).astype(np.float32)
+        for split in (None, 0, 1, 2):
+            data = ht.array(np_data, split=split)
+            # unbalanced: the leading processes hold fewer elements along the split axis
+            sliced = data[1:, 2:, 1:]
+            np_sliced = np_data[1:, 2:, 1:]
+            # empty local chunks on most processes
+            tail = data[-2:, -2:, -2:]
+            np_tail = np_data[-2:, -2:, -2:]
+            for x, np_x in ((data, np_data), (sliced, np_sliced), (tail, np_tail)):
+                for ht_func, np_func in ((ht.argmax, np.argmax), (ht.argmin, np.argmin)):
+                    result = ht_func(x)
+                    self.assertEqual(result.split, None)
+                    self.assertEqual(result.item(), np_func(np_x))
+                    if x.split is not None:
+                        # reduction along the split axis
+                        result = ht_func(x, axis=x.split)
+                        expected = np_func(np_x, axis=x.split)
+                        self.assertEqual(result.shape, expected.shape)
+                        self.assertEqual(result.lshape, expected.shape)
+                        self.assertEqual(result.split, None)
+                        self.assertTrue((result.larray.cpu().numpy() == expected).all())
+
     def test_average(self):
         data = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]
 
