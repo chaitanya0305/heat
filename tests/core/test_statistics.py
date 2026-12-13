@@ -196,6 +196,34 @@ class TestStatistics(TestCase):
         with self.assertRaises(ValueError):
             ht.argmin(data, axis=-4)
 
+    def test_argmax_argmin_result_shape(self):
+        # leading dimensions of size 1 are part of the result and must not be squeezed away
+        size = self.comm.size
+        rng = np.random.default_rng(42)
+        cases = (
+            ((1, 4, 3), (None,)),
+            ((3, 4, 2), (None, 0, 1, 2)),
+            # one slice per process along the split axis
+            ((size, 4, 3), (None, 0)),
+            ((2, size, 3), (None, 1)),
+        )
+        for shape, splits in cases:
+            # distinct values, so the extreme values are unique
+            np_data = rng.permutation(np.prod(shape)).reshape(shape).astype(np.float32)
+            for split in splits:
+                x = ht.array(np_data, split=split)
+                for ht_func, np_func in ((ht.argmax, np.argmax), (ht.argmin, np.argmin)):
+                    for axis in range(x.ndim):
+                        for keepdims in (False, True):
+                            result = ht_func(x, axis=axis, keepdims=keepdims)
+                            expected = np_func(np_data, axis=axis, keepdims=keepdims)
+                            self.assertEqual(result.shape, expected.shape)
+                            expected_lshape = list(expected.shape)
+                            if result.split is not None:
+                                expected_lshape[result.split] = x.lshape[x.split]
+                            self.assertEqual(result.lshape, tuple(expected_lshape))
+                            self.assertTrue((result.numpy() == expected).all())
+
     def test_average(self):
         data = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]
 

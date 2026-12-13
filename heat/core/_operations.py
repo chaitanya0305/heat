@@ -518,7 +518,9 @@ def __reduce_op(
     if reduction_op in ARG_OPS:
         arg_op = True
         partial = partial.chunk(2)[-1].type(torch.int64)
-        if partial.ndim > 1:
+        # only the placeholder dimension kept for a reduction over axis 0 without keepdims has to
+        # be removed, any other leading dimension of size 1 is part of the result
+        if axis is not None and 0 in axis and not keepdims and partial.ndim > 1:
             partial = partial.squeeze(dim=0)
 
     # if reduction_op is a Boolean operation, then resulting tensor is bool
