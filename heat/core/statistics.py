@@ -2202,28 +2202,63 @@ def var(
         output_shape_i : iterable
             Iterable with the dimensions of the output of the var function.
         """
-        if x.lshape[x.split] != 0:
-            mu = torch.mean(x.larray, dim=axis)
-            var = torch.var(x.larray, dim=axis, correction=correction)
+        lcl = x.larray
+        if not (lcl.is_floating_point() or lcl.is_complex()):
+            # integer input: compute the moments in float64 (float32 on MPS), like mean and std
+            lcl = lcl.to(torch.float32 if lcl.is_mps else torch.float64)
+        red_axes = axis.tolist() if isinstance(axis, torch.Tensor) else axis
+        red_axes = [red_axes] if isinstance(red_axes, int) else list(red_axes)
+        red_axes = [stride_tricks.sanitize_axis(x.shape, ax) for ax in red_axes]
+        out_shape = [s for i, s in enumerate(x.lshape) if i not in red_axes]
+        # number of local elements that are reduced into each output element
+        n_lcl = 1
+        for ax in red_axes:
+            n_lcl *= x.lshape[ax]
+
+        # Merge (biased variance, mean, count) per process. The correction is applied once on the
+        # global count, so a process holding a single element (whose corrected variance is NaN)
+        # does not turn the result into NaN. Empty processes are skipped. NaNs in the data still
+        # propagate through the local mean and variance.
+        stats = torch.zeros(
+            [x.comm.size, 3] + (out_shape if out_shape else [1]),
+            dtype=lcl.dtype,
+            device=lcl.device,
+        )
+        if n_lcl > 0:
+            var_l, mu_l = torch.var_mean(lcl, dim=red_axes, correction=0)
+            stats[x.comm.rank, 0] = var_l
+            stats[x.comm.rank, 1] = mu_l
+        stats[x.comm.rank, 2] = float(n_lcl)
+        x.comm.Allreduce(MPI.IN_PLACE, stats, MPI.SUM)
+
+        counts = stats[:, 2].reshape(x.comm.size, -1)[:, 0].tolist()
+        merged = None
+        for i in range(x.comm.size):
+            if counts[i] == 0:
+                continue
+            if merged is None:
+                merged = (stats[i, 0], stats[i, 1], stats[i, 2])
+            else:
+                merged = __merge_moments(merged, (stats[i, 0], stats[i, 1], stats[i, 2]), False)
+        if merged is None:  # no elements along the reduced axes at all
+            var_tot = torch.full_like(stats[0, 0], float("nan"))
         else:
-            mu = factories.zeros(output_shape_i, dtype=x.dtype, device=x.device)
-            var = factories.zeros(output_shape_i, dtype=x.dtype, device=x.device)
-
-        var_shape = list(var.shape) if list(var.shape) else [1]
-
-        var_tot = factories.zeros(([x.comm.size, 3] + var_shape), dtype=x.dtype, device=x.device)
-        var_tot[x.comm.rank, 0, :] = var
-        var_tot[x.comm.rank, 1, :] = mu
-        var_tot[x.comm.rank, 2, :] = float(x.lshape[x.split])
-        x.comm.Allreduce(MPI.IN_PLACE, var_tot, MPI.SUM)
-
-        for i in range(1, x.comm.size):
-            var_tot[0, 0, :], var_tot[0, 1, :], var_tot[0, 2, :] = __merge_moments(
-                (var_tot[0, 0, :], var_tot[0, 1, :], var_tot[0, 2, :]),
-                (var_tot[i, 0, :], var_tot[i, 1, :], var_tot[i, 2, :]),
-                correction=correction,
-            )
-        return var_tot[0, 0, :][0] if var_tot[0, 0, :].size == 1 else var_tot[0, 0, :]
+            var_b = merged[0]
+            n_tot = sum(counts)
+            if n_tot > int(correction):
+                var_tot = var_b * (n_tot / (n_tot - int(correction)))
+            else:
+                var_tot = torch.full_like(var_b, float("nan"))
+        var_tot = var_tot.reshape(out_shape)
+        return DNDarray(
+            var_tot,
+            gshape=tuple(var_tot.shape),
+            dtype=types.heat_type_of(var_tot),
+            split=None,
+            device=x.device,
+            comm=x.comm,
+            balanced=True,
+        )
 
     # ----------------------------------------------------------------------------------------------
     if axis is None:  # no axis given

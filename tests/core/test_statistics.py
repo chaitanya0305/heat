@@ -1580,3 +1580,67 @@ class TestStatistics(TestCase):
 
         with self.subTest(f'Edge case from #2374'):
             self.assertEqual(ht.var(ht.array([0.], split=None), axis=0, ddof=0), 0)
+
+    def test_var_std_split_axis_small_shards(self):
+        # var/std along the split axis when processes hold a single element or no element along
+        # that axis: the correction must be applied to the global count only, so single-element
+        # local chunks do not produce NaN, while NaNs in the data must still propagate
+        size = self.comm.size
+
+        def check(res, expect):
+            self.assertIsInstance(res, ht.DNDarray)
+            self.assertIsNone(res.split)
+            self.assertEqual(res.shape, expect.shape)
+            self.assertEqual(res.lshape, expect.shape)
+            rtol = 1e-4 if res.dtype is ht.float32 else 1e-7
+            self.assertTrue(np.allclose(res.numpy(), expect, rtol=rtol, equal_nan=True))
+
+        dtypes = [np.float32, np.int64] if self.is_mps else [np.float32, np.float64, np.int64]
+        # size: one element per process, size + 1: last process holds one element (or two on
+        # a single process), size - 1 and 2: empty processes for size > 2
+        lengths = sorted({n for n in (size, size + 1, size - 1, 2) if n >= 2})
+        for dtype in dtypes:
+            for n in lengths:
+                data_1d = (np.arange(n) ** 2).astype(dtype)
+                data_2d = (np.arange(n * 3).reshape(n, 3) ** 2).astype(dtype)
+                x_1d = ht.array(data_1d, split=0)
+                x_2d = ht.array(data_2d, split=0)
+                for correction in (0, 1):
+                    with self.subTest(dtype=dtype, n=n, correction=correction):
+                        check(
+                            ht.var(x_1d, axis=0, correction=correction),
+                            np.var(data_1d, ddof=correction),
+                        )
+                        check(
+                            ht.var(x_2d, axis=0, correction=correction),
+                            np.var(data_2d, axis=0, ddof=correction),
+                        )
+                        check(
+                            ht.var(x_2d, axis=(0, 1), correction=correction),
+                            np.var(data_2d, axis=(0, 1), ddof=correction),
+                        )
+                        if dtype is not np.int64:
+                            check(
+                                ht.std(x_2d, axis=0, ddof=correction),
+                                np.std(data_2d, axis=0, ddof=correction),
+                            )
+
+                if dtype is np.int64:
+                    continue
+                # NaN in the data, on the last row (a single-element chunk for n = size + 1)
+                data_nan = data_2d.copy()
+                data_nan[-1, 1] = np.nan
+                x_nan = ht.array(data_nan, split=0)
+                for correction in (0, 1):
+                    with self.subTest(dtype=dtype, n=n, correction=correction, nan=True):
+                        res = ht.var(x_nan, axis=0, correction=correction)
+                        check(res, np.var(data_nan, axis=0, ddof=correction))
+                        self.assertTrue(np.isnan(res.numpy()[1]))
+
+        # a single element in total: corrected variance is NaN, like numpy
+        x = ht.array(np.array([3.0], dtype=np.float32), split=0)
+        check(ht.var(x, axis=0, correction=0), np.array(0.0, dtype=np.float32))
+        res = ht.var(x, axis=0, correction=1)
+        self.assertIsNone(res.split)
+        self.assertEqual(res.lshape, ())
+        self.assertTrue(np.isnan(res.item()))
