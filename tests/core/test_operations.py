@@ -106,3 +106,42 @@ class TestOperations(TestCase):
                 ht.minimum(np.float128(1), a)
         with self.assertRaises(ValueError):
             a[2:] * b
+
+    def test___reduce_op_all_axes_explicit(self):
+        # reducing over every axis given explicitly must give a 0-d result locally as well,
+        # otherwise the local tensor no longer matches the global shape
+        data = np.arange(24, dtype=np.float32).reshape(2, 3, 4) - 7
+        for split in (None, 0, 1, 2):
+            x = ht.array(data, split=split)
+            for op, np_op in (
+                (ht.sum, np.sum),
+                (ht.prod, np.prod),
+                (ht.max, np.max),
+                (ht.min, np.min),
+            ):
+                for axis in ((0, 1, 2), (2, 0, 1)):
+                    res = op(x, axis=axis)
+                    expected = np_op(data, axis=axis)
+                    self.assertEqual(res.shape, ())
+                    self.assertEqual(res.lshape, ())
+                    self.assertIsNone(res.split)
+                    self.assertTrue(np.allclose(res.numpy(), expected))
+                    # keepdims=True is unaffected
+                    res_kd = op(x, axis=axis, keepdims=True)
+                    self.assertEqual(res_kd.shape, (1, 1, 1))
+                    self.assertEqual(res_kd.lshape, (1, 1, 1))
+            for op, np_op in ((ht.any, np.any), (ht.all, np.all)):
+                res = op(x > 0, axis=(0, 1, 2))
+                self.assertEqual(res.shape, ())
+                self.assertEqual(res.lshape, ())
+                self.assertEqual(res.item(), np_op(data > 0))
+
+            # the 0-d result must broadcast like a scalar in later operations
+            m = ht.sum(ht.array(data[0], split=None if split is None else 0), axis=(0, 1))
+            v = ht.arange(5, dtype=ht.float32, split=0 if split is not None else None)
+            res = v / m
+            expected = np.arange(5, dtype=np.float32) / data[0].sum()
+            self.assertEqual(res.shape, (5,))
+            self.assertEqual(res.split, v.split)
+            self.assertEqual(res.lshape, v.lshape)
+            self.assertTrue(np.allclose(res.numpy(), expected))

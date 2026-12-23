@@ -514,8 +514,8 @@ def __reduce_op(
                 lshape_losedim = (partial.shape[0],) + lshape_losedim
             if 0 not in axis and partial.shape[0] != x.lshape[0]:
                 lshape_losedim = (partial.shape[0],) + lshape_losedim[1:]
-            if len(lshape_losedim) > 0:
-                partial = partial.reshape(lshape_losedim)
+            # also when every axis is reduced: the local result must then be 0-d like output_shape
+            partial = partial.reshape(lshape_losedim)
     # perform a reduction operation in case the tensor is distributed across the reduction axis
     if x.split is not None:
         if axis is None or (x.split in axis):
