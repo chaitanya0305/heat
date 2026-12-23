@@ -2671,7 +2671,9 @@ def sort(
         category=DeprecationWarning,
         message=r".*__array_wrap__ must accept context and return_scalar arguments.*",
     )
-    stride_tricks.sanitize_axis(a.shape, axis)
+    # normalize negative axes, otherwise e.g. the default axis=-1 never matches a.split and a
+    # sort along the split axis is only done locally
+    axis = stride_tricks.sanitize_axis(a.shape, axis)
 
     for arg in args:
         warnings.warn(f"[ht.sort] Argument: '{arg}' gets ignored.")

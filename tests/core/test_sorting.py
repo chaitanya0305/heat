@@ -33,6 +33,35 @@ class TestSorting:
         assert np.allclose(result.numpy(), exp)
         assert np.allclose(idx.numpy(), exp_idx)
 
+    @pytest.mark.parametrize("descending", [False, True])
+    @pytest.mark.parametrize("shape", [(11,), (5, 7), (3, 4, 5)])
+    def test_sort_negative_axis_along_split(self, shape, descending):
+        # a negative axis that refers to the split axis (incl. the default axis=-1) must sort
+        # globally, not only within each process
+        rng = np.random.default_rng(7)
+        data_np = rng.permutation(np.prod(shape)).reshape(shape).astype(np.float32)
+        ndim = len(shape)
+        for split in range(ndim):
+            data = ht.array(data_np, split=split)
+            axis = split - ndim
+            exp = np.sort(data_np, axis=axis)
+            exp_idx = np.argsort(data_np, axis=axis)
+            if descending:
+                exp = np.flip(exp, axis=axis)
+                exp_idx = np.flip(exp_idx, axis=axis)
+            result, idx = ht.sort(data, axis=axis, descending=descending, return_sort_indices=True)
+            indices = ht.argsort(data, axis=axis, descending=descending)
+            for res in (result, idx, indices):
+                assert res.split == split
+                assert res.lshape == data.lshape
+            assert np.array_equal(result.numpy(), exp)
+            assert np.array_equal(idx.numpy(), exp_idx)
+            assert np.array_equal(indices.numpy(), exp_idx)
+            if axis == -1 and not descending:
+                # default axis
+                assert np.array_equal(ht.sort(data).numpy(), exp)
+                assert np.array_equal(ht.argsort(data).numpy(), exp_idx)
+
     @pytest.mark.parametrize("split", [None, 0, 1, 2])
     @pytest.mark.parametrize("descending", [None, True, False])
     @pytest.mark.parametrize("axis", [None, 0, 1, 2])
