@@ -2748,7 +2748,23 @@ def sort(
 
         lt_partitions = torch.empty((size,) + local_sorted.shape, dtype=torch.int64)
         last = torch.zeros_like(local_sorted, dtype=torch.int64)
-        comp_op = torch.gt if descending else torch.lt
+        if local_sorted.is_floating_point():
+            # torch.sort orders NaN as the largest value (last ascending, first descending), and
+            # so may the pivots. Compare in the same order: a plain `<` / `>` is False for every
+            # comparison with NaN, which sends values to the wrong partition and produces
+            # negative counts when a pivot is NaN.
+            if descending:
+
+                def comp_op(values: torch.Tensor, pivot: torch.Tensor) -> torch.Tensor:
+                    return torch.gt(values, pivot) | (torch.isnan(values) & ~torch.isnan(pivot))
+
+            else:
+
+                def comp_op(values: torch.Tensor, pivot: torch.Tensor) -> torch.Tensor:
+                    return torch.lt(values, pivot) | (torch.isnan(pivot) & ~torch.isnan(values))
+
+        else:
+            comp_op = torch.gt if descending else torch.lt
         # Iterate over all pivots and store which pivot is the first greater than the elements value
         for idx, p in enumerate(global_pivots):
             lt = comp_op(local_sorted, p).int()

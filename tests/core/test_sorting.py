@@ -33,6 +33,33 @@ class TestSorting:
         assert np.allclose(result.numpy(), exp)
         assert np.allclose(idx.numpy(), exp_idx)
 
+    @pytest.mark.parametrize("descending", [False, True])
+    @pytest.mark.parametrize("shape, nan_positions", [((7,), [(1,)]), ((9, 3), [(8, 2), (0, 1)]), ((4, 5, 3), [(3, 0, 0), (0, 4, 2), (2, 2, 1)])])
+    def test_sort_nan_along_split(self, shape, nan_positions, descending):
+        # NaN is ordered as the largest value, as by torch.sort and numpy, also when sorting
+        # along the split axis across processes
+        rng = np.random.default_rng(42)
+        data_np = rng.permutation(np.prod(shape)).reshape(shape).astype(np.float64)
+        for pos in nan_positions:
+            data_np[pos] = np.nan
+        for split in range(len(shape)):
+            data = ht.array(data_np, split=split)
+            axis = split
+            result, idx = ht.sort(data, axis=axis, descending=descending, return_sort_indices=True)
+            exp = np.sort(data_np, axis=axis)
+            if descending:
+                exp = np.flip(exp, axis=axis)
+            assert result.split == split
+            assert result.lshape == data.lshape
+            assert idx.split == split
+            assert idx.lshape == data.lshape
+            assert np.allclose(result.numpy(), exp, equal_nan=True)
+            assert np.allclose(
+                np.take_along_axis(data_np, idx.numpy().astype(np.int64), axis=axis),
+                exp,
+                equal_nan=True,
+            )
+
     @pytest.mark.parametrize("split", [None, 0, 1, 2])
     @pytest.mark.parametrize("descending", [None, True, False])
     @pytest.mark.parametrize("axis", [None, 0, 1, 2])
