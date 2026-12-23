@@ -1390,6 +1390,51 @@ class TestStatistics(TestCase):
         with self.assertRaises(ValueError):
             ht.percentile(x_ht, q, out=out_wrong_split)
 
+    def test_percentile_nan(self):
+        # like numpy, a slice that contains NaN has NaN percentiles, also when the NaN sits
+        # on another process than the values the percentile is read from
+        dtype = ht.float32 if self.is_mps else ht.float64
+        np_dtype = np.float32 if self.is_mps else np.float64
+        x_np = np.sin(np.arange(7 * 5 * 3, dtype=np_dtype)).reshape(7, 5, 3)
+        x_np[6, 1, 2] = np.nan
+        x_np[0, 3, :] = np.nan
+        for split in [None, 0, 1, 2]:
+            x_ht = ht.array(x_np, split=split, dtype=dtype)
+            for axis in [None, 0, 1, 2]:
+                for keepdims in [False, True]:
+                    for q in [50, [5, 50, 95]]:
+                        for interpolation in ["linear", "lower", "nearest"]:
+                            p_np = np.percentile(
+                                x_np, q, axis=axis, keepdims=keepdims, method=interpolation
+                            )
+                            p_ht = ht.percentile(
+                                x_ht, q, axis=axis, keepdims=keepdims, interpolation=interpolation
+                            )
+                            self.assertEqual(p_ht.shape, p_np.shape)
+                            self.assertEqual(p_ht.lshape, tuple(p_ht.larray.shape))
+                            if p_ht.split is not None:
+                                self.assertEqual(
+                                    p_ht.lshape_map[:, p_ht.split].sum().item(),
+                                    p_np.shape[p_ht.split],
+                                )
+                            self.assertTrue(np.allclose(p_ht.numpy(), p_np, equal_nan=True))
+            # median and out=
+            for axis in [None, 0, 1]:
+                m_np = np.median(x_np, axis=axis)
+                m_ht = ht.median(x_ht, axis=axis)
+                self.assertEqual(m_ht.shape, m_np.shape)
+                self.assertTrue(np.allclose(m_ht.numpy(), m_np, equal_nan=True))
+            out = ht.empty((2,), dtype=dtype)
+            ht.percentile(x_ht, [25, 75], out=out)
+            self.assertTrue(np.all(np.isnan(out.numpy())))
+
+        # NaN in the last position of a 1-D array split across processes
+        v_np = np.arange(10, dtype=np_dtype)
+        v_np[-1] = np.nan
+        v_ht = ht.array(v_np, split=0, dtype=dtype)
+        self.assertTrue(np.isnan(ht.median(v_ht).item()))
+        self.assertEqual(ht.median(v_ht).shape, ())
+
     def test_percentile_sketched(self):
         axis, q = 0, 50
         use_sketch_of_size = 0.1

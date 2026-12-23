@@ -1706,6 +1706,22 @@ def percentile(
             "Invalid interpolation method. Interpolation can be 'lower', 'higher', 'midpoint', 'nearest', or 'linear'."
         )
 
+    # Sorting moves NaN to the end, so the percentiles would be read off the remaining values.
+    # Like numpy, the percentile of a slice that contains NaN is NaN.
+    nan_mask = None
+    if types.heat_type_is_inexact(x.dtype):
+        nan_mask = logical.any(logical.isnan(x), axis=axis)
+        if not logical.any(nan_mask).item():
+            nan_mask = None
+
+    def _propagate_nan(result: torch.Tensor) -> torch.Tensor:
+        # nan_mask holds the non-reduced dimensions of x with the same local distribution as the
+        # trailing dimensions of the result, which are preceded by the percentile dimension(s)
+        if nan_mask is None:
+            return result
+        mask = nan_mask.larray.reshape(result.shape[len(perc_size) :])
+        return torch.where(mask, torch.full_like(result, float("nan")), result)
+
     # sort data
     sorted_x, _ = manipulations.sort(x, axis=axis, return_sort_indices=True)
     del _
@@ -1729,7 +1745,9 @@ def percentile(
             # fractional_indices is still a torch tensor here
             fractional_indices.unsqueeze_(-1)
         if out is not None:
-            out.larray = floors.larray + (ceils.larray - floors.larray) * (fractional_indices)
+            out.larray = _propagate_nan(
+                floors.larray + (ceils.larray - floors.larray) * (fractional_indices)
+            )
             del floors, ceils, fractional_indices
             return out
         fractional_indices = factories.array(fractional_indices, device=x.device, comm=x.comm)
@@ -1737,12 +1755,14 @@ def percentile(
         del floors, ceils, fractional_indices
     else:
         if out is not None:
-            out.larray = sorted_x[perc_indices].larray
+            out.larray = _propagate_nan(sorted_x[perc_indices].larray)
             del sorted_x
             return out
         percentile = sorted_x[perc_indices]
         del sorted_x
 
+    if nan_mask is not None:
+        percentile.larray = _propagate_nan(percentile.larray)
     return percentile
 
 
