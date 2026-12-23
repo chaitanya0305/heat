@@ -1650,21 +1650,25 @@ def percentile(
             non_op_dims.remove(ax)
         transpose_axes = (*axis, *non_op_dims)
         x = x.transpose(transpose_axes)
-        # flatten the data along the axes along which the percentiles are calculated
-        non_op_shape = tuple(x.shape[dim] for dim in non_op_dims)
+        # flatten the data along the axes along which the percentiles are calculated.
+        # After the transpose these are the leading len(axis) dimensions of x, and x.split
+        # refers to the transposed dimensions as well.
+        n_op_dims = len(axis)
+        non_op_shape = tuple(x.shape[n_op_dims:])
         # calculate new split axis
-        if x.is_distributed():
-            if x.split in axis:
-                reshaped_split = min(axis)
-            # x.split < min(axis) does not occur bc of earlier transpose
-            elif x.split > max(axis):
-                reshaped_split = x.split - (len(axis) - 1)
+        if x.split is not None:
+            if x.split < n_op_dims:
+                reshaped_split = 0
+            else:
+                reshaped_split = x.split - (n_op_dims - 1)
         else:
             reshaped_split = None
         x = x.reshape(-1, *non_op_shape, new_split=reshaped_split)
         axis = 0
         if keepdims:
-            x = manipulations.expand_dims(x, axis=tuple(og_ax + 1 for og_ax in original_axis))
+            x = manipulations.expand_dims(
+                x, axis=tuple(og_ax + 1 for og_ax in sorted(original_axis))
+            )
     else:
         # percentile along a single axis
         # transpose x so that the axis along which the percentiles are calculated is the first axis

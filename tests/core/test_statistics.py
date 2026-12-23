@@ -1390,6 +1390,40 @@ class TestStatistics(TestCase):
         with self.assertRaises(ValueError):
             ht.percentile(x_ht, q, out=out_wrong_split)
 
+    def test_percentile_non_leading_axes(self):
+        # several axes that are not the leading ones, on every split, incl. unbalanced shards
+        dtype = ht.float32 if self.is_mps else ht.float64
+        x_np = np.arange(4 * 5 * 3 * 2, dtype=np.float32 if self.is_mps else np.float64).reshape(
+            4, 5, 3, 2
+        )
+        x_np = np.sin(x_np) * 10
+        for axis in [(0, 2), (1, 2), (1, 3), (0, 3), (2, 3), (3, 0, 1)]:
+            for split in [None, 0, 1, 2, 3]:
+                x_ht = ht.array(x_np, split=split, dtype=dtype)
+                for keepdims in [False, True]:
+                    for q in [50, [10, 75]]:
+                        p_np = np.percentile(x_np, q, axis=axis, keepdims=keepdims)
+                        p_ht = ht.percentile(x_ht, q, axis=axis, keepdims=keepdims)
+                        if split is None or split in axis:
+                            expected_split = None
+                        else:
+                            remaining = (
+                                list(range(x_np.ndim))
+                                if keepdims
+                                else [d for d in range(x_np.ndim) if d not in axis]
+                            )
+                            expected_split = remaining.index(split) + np.ndim(q)
+                        self.assertEqual(p_ht.shape, p_np.shape)
+                        if expected_split is not None and x_ht.is_distributed():
+                            self.assertEqual(p_ht.split, expected_split)
+                        self.assertEqual(p_ht.lshape, tuple(p_ht.larray.shape))
+                        if p_ht.split is not None:
+                            self.assertEqual(
+                                p_ht.lshape_map[:, p_ht.split].sum().item(),
+                                p_np.shape[p_ht.split],
+                            )
+                        self.assertTrue(np.allclose(p_ht.numpy(), p_np))
+
     def test_percentile_sketched(self):
         axis, q = 0, 50
         use_sketch_of_size = 0.1
